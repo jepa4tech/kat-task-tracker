@@ -616,7 +616,7 @@ class KAT(QMainWindow):
         self._after_speech_action=None
         self._pending_intoy=None
         self._last_task_results=[]
-        self._last_context_kind=None
+        self._last_context_kind=None; self._last_query=None
         self._last_navigation_context="overview"
         self._meeting_bell_proc=None
         self._wake_ready=False
@@ -2201,6 +2201,7 @@ Use KAT intents only for the user's own tasks, meetings, reminders, reports or n
             data=json.loads(kat_ollama.strip_thinking(outer["message"]["content"])); return data if isinstance(data,dict) else None
         except Exception as ex: self._write_debug("Ollama intent failed",ex); return None
     def _query_intoy(self,kind,raw,ai=None):
+        self._remember_query(kind,raw)
         q=raw.lower(); ai=ai or {}; now=datetime.now(); self.ensure_default_tasks(now.date())
         if kind=="task":
             rows=self.db.execute("SELECT * FROM tasks ORDER BY task_date,id").fetchall(); done="Completed"
@@ -2209,32 +2210,20 @@ Use KAT intents only for the user's own tasks, meetings, reminders, reports or n
             elif status=="any" and not re.search(r"\b(all|history|previous|past)\b",q): status="pending"
             if status=="completed": rows=[r for r in rows if r["status"]==done]
             elif status=="pending": rows=[r for r in rows if r["status"]!=done]
-            scope=ai.get("date_scope","none")
-            if scope=="none":
-                if "yesterday" in q: scope="yesterday"
-                elif "tomorrow" in q: scope="tomorrow"
-                elif "today" in q: scope="today"
-                elif re.search(r"\b(next|upcoming)\b",q): scope="next"
-                else: scope="any"
-            target=None
-            if scope=="today": target=now.date()
-            elif scope=="tomorrow": target=(now+timedelta(days=1)).date()
-            elif scope=="yesterday": target=(now-timedelta(days=1)).date()
-            elif scope=="specific":
-                dt,has_date,_=self._intoy_datetime((ai.get("date_text") or "")+" "+raw); target=dt.date() if has_date and dt else None
-            if target: rows=[r for r in rows if r["task_date"]==target.isoformat()]
+            scope,rng=self._query_scope(q,raw,ai)
+            if rng: rows=[r for r in rows if rng[1].isoformat()<=(r["task_date"] or "")<=rng[2].isoformat()]
             self._last_task_results=list(rows[:12]); self._last_context_kind="task"
             if scope=="next":
                 future=[r for r in rows if (r["task_date"] or "9999-99-99")>=now.date().isoformat()]; rows=future[:1]
             self._last_task_results=list(rows[:12]); self._last_context_kind="task"
-            when_word={"today":" today","tomorrow":" tomorrow","yesterday":" yesterday"}.get(scope,"")
+            when_word=f" {rng[0]}" if rng else ""
             if not rows: return self.respond(f"You don't have any matching tasks{when_word}.")
             qkind=ai.get("query_kind","any"); qkind="count" if re.search(r"\bhow many\b",q) else qkind
             def desc(r):
-                cat=self.category(r); d="" if scope in ("today","tomorrow","yesterday") else f" on {self.fmt_date(r['task_date'])}"; return f"{r['title']} ({cat}){d}, {r['status'].lower()}"
+                cat=self.category(r); d="" if rng and rng[1]==rng[2] else f" on {self.fmt_date(r['task_date'])}"; return f"{r['title']} ({cat}){d}, {r['status'].lower()}"
             if scope=="next" or qkind=="next": return self.respond(f"Your next task is {desc(rows[0])}.")
-            if qkind=="count": return self.respond(f"You have {len(rows)} matching tasks{when_word}.")
-            details="; ".join(desc(r) for r in rows[:6]); extra=f" You also have {len(rows)-6} more." if len(rows)>6 else ""; return self.respond(f"You have {len(rows)} matching tasks{when_word}: {details}.{extra}")
+            if qkind=="count": return self.respond(f"You have {len(rows)} matching task{'' if len(rows)==1 else 's'}{when_word}.")
+            details="; ".join(desc(r) for r in rows[:6]); extra=f" You also have {len(rows)-6} more." if len(rows)>6 else ""; return self.respond(f"You have {len(rows)} matching task{'' if len(rows)==1 else 's'}{when_word}: {details}.{extra}")
 
         table,timecol,done=("meetings","meeting_at","Held") if kind=="meeting" else ("reminders","remind_at","Done")
         status=ai.get("status","any")
@@ -2243,32 +2232,102 @@ Use KAT intents only for the user's own tasks, meetings, reminders, reports or n
         rows=self.db.execute(f"SELECT * FROM {table} ORDER BY {timecol}").fetchall(); date_field=timecol
         if status in ("completed","held","done"): rows=[r for r in rows if r["status"]==done]
         elif status=="pending": rows=[r for r in rows if r["status"]!=done]
-        scope=ai.get("date_scope","none")
-        if scope=="none":
-            if "yesterday" in q: scope="yesterday"
-            elif "tomorrow" in q: scope="tomorrow"
-            elif "today" in q: scope="today"
-            elif re.search(r"\b(next|upcoming)\b",q): scope="next"
-            else: scope="any"
-        target=None
-        if scope=="today": target=now.date()
-        elif scope=="tomorrow": target=(now+timedelta(days=1)).date()
-        elif scope=="yesterday": target=(now-timedelta(days=1)).date()
-        elif scope=="specific":
-            dt,has_date,_=self._intoy_datetime((ai.get("date_text") or "")+" "+raw); target=dt.date() if has_date and dt else None
-        if target: rows=[r for r in rows if self._safe_dt(r[timecol]).date()==target]
+        scope,rng=self._query_scope(q,raw,ai)
+        if rng: rows=[r for r in rows if rng[1]<=self._safe_dt(r[timecol]).date()<=rng[2]]
         people=[str(x).strip().lower() for x in ai.get("participants",[]) if str(x).strip()]
         if people and kind=="meeting": rows=[r for r in rows if all(p in (r["participants"] or "").lower() for p in people)]
         if scope=="next": rows=[r for r in rows if self._safe_dt(r[timecol])>=now][:1]
-        plural="meetings" if kind=="meeting" else "reminders"; singular=kind; when_word={"today":" today","tomorrow":" tomorrow","yesterday":" yesterday"}.get(scope,"")
+        plural="meetings" if kind=="meeting" else "reminders"; singular=kind; when_word=f" {rng[0]}" if rng else ""
         if not rows: return self.respond(f"You don't have any matching {plural}{when_word}.")
         def describe(r):
-            dt=self._safe_dt(r[timecol]); datepart="" if scope in ("today","tomorrow","yesterday") else f" on {dt.strftime('%B %d')}"; at=f" at {dt.strftime('%I:%M %p')}"; who=f" with {r['participants']}" if kind=="meeting" and r["participants"] else ""; return f"{r['title']}{who}{datepart}{at}"
+            dt=self._safe_dt(r[timecol]); datepart="" if rng and rng[1]==rng[2] else f" on {dt.strftime('%B %d')}"; at=f" at {dt.strftime('%I:%M %p')}"; who=f" with {r['participants']}" if kind=="meeting" and r["participants"] else ""; return f"{r['title']}{who}{datepart}{at}"
         qkind=ai.get("query_kind","any"); qkind="count" if re.search(r"\bhow many\b",q) else qkind
         if scope=="next" or qkind=="next": return self.respond(f"Your next {singular} is {describe(rows[0])}.")
-        if qkind=="count": return self.respond(f"You have {len(rows)} matching {plural}{when_word}.")
-        details="; ".join(describe(r) for r in rows[:6]); extra=f" You also have {len(rows)-6} more." if len(rows)>6 else ""; self.respond(f"You have {len(rows)} matching {plural}{when_word}: {details}.{extra}")
+        if qkind=="count": return self.respond(f"You have {len(rows)} matching {singular if len(rows)==1 else plural}{when_word}.")
+        details="; ".join(describe(r) for r in rows[:6]); extra=f" You also have {len(rows)-6} more." if len(rows)>6 else ""; self.respond(f"You have {len(rows)} matching {singular if len(rows)==1 else plural}{when_word}: {details}.{extra}")
+    # ---- Dates in questions, and follow-ups like "how about tomorrow?" ----
+    DATE_PHRASE_RX=(r"\b(?:the\s+)?day after tomorrow\b|\btomorrow\b|\btoday\b|\btonight\b|\byesterday\b|\b(?:this|next|last)\s+week\b"
+                    r"|\b(?:this\s+|next\s+|on\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b"
+                    r"|\b(?:on\s+)?(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+\d{1,2}(?:st|nd|rd|th)?\b"
+                    r"|\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b")
+    FOLLOWUP_TTL_SECONDS=600
+
+    def _date_range_from_text(self,raw):
+        """(label, start_date, end_date) for a date/week mentioned in the text, else None."""
+        q=(raw or "").lower(); now=datetime.now().date()
+        if re.search(r"\bday after tomorrow\b",q): d=now+timedelta(days=2); return f"on {d.strftime('%A, %B')} {d.day}",d,d
+        if "yesterday" in q: return "yesterday",now-timedelta(days=1),now-timedelta(days=1)
+        if "tomorrow" in q: return "tomorrow",now+timedelta(days=1),now+timedelta(days=1)
+        if re.search(r"\b(?:today|tonight)\b",q): return "today",now,now
+        if re.search(r"\bthis week\b",q): return "this week",now,now+timedelta(days=max(0,6-now.weekday()))
+        if re.search(r"\bnext week\b",q): start=now+timedelta(days=7-now.weekday()); return "next week",start,start+timedelta(days=6)
+        if re.search(r"\blast week\b",q): start=now-timedelta(days=now.weekday()+7); return "last week",start,start+timedelta(days=6)
+        if not re.search(self.DATE_PHRASE_RX,q): return None
+        dt,has_date,_=self._intoy_datetime(raw)
+        if has_date and dt: d=dt.date(); return f"on {d.strftime('%A, %B')} {d.day}",d,d
+        return None
+
+    def _query_scope(self,q,raw,ai):
+        """Resolve the date scope of a task/meeting/reminder question: (scope, range|None)."""
+        scope=(ai or {}).get("date_scope","none")
+        if scope in ("today","tomorrow","yesterday"): return scope,self._date_range_from_text(scope)
+        if scope=="specific":
+            rng=self._date_range_from_text(((ai or {}).get("date_text") or "")+" "+raw)
+            return ("range",rng) if rng else ("any",None)
+        if scope=="next": return "next",None
+        rng=self._date_range_from_text(raw)
+        if rng: return "range",rng
+        if re.search(r"\b(next|upcoming)\b",q): return "next",None
+        return "any",None
+
+    def _remember_query(self,kind,raw):
+        self._last_query={"kind":kind,"raw":raw,"at":time.time()}
+
+    def _followup_rewrite(self,raw):
+        """Turn 'how about tomorrow?' / 'and meetings?' into a full question using the last one, else None."""
+        last=getattr(self,"_last_query",None)
+        if not last or time.time()-last.get("at",0)>self.FOLLOWUP_TTL_SECONDS: return None
+        q=re.sub(r"\s+"," ",(raw or "").lower().replace("’","'")).strip(" ?.!,")
+        m=re.fullmatch(r"(?:(?:and|so|ok|okay|then|but)\s+)?(?:(?:how|what)(?:'s|\s+is)?\s+(?:about|bout)\s+|and\s+|for\s+|on\s+|what\s+about\s+)?(.{1,60})",q)
+        rest=(m.group(1) if m else q).strip()
+        if len(rest.split())>8: return None
+        if re.search(r"\b(?:create|add|make|delete|remove|cancel|complete|mark|search|remind me)\b",rest): return None
+        kind=None
+        if re.search(r"\btasks?\b",rest): kind="task"
+        elif re.search(r"\bmeetings?\b",rest): kind="meeting"
+        elif re.search(r"\b(?:reminders?|alerts?)\b",rest): kind="reminder"
+        elif re.search(r"\b(?:schedule|agenda|everything|all of (?:it|them))\b",rest): kind="schedule"
+        dm=re.search(self.DATE_PHRASE_RX,rest)
+        status=re.search(r"\b(pending|completed|finished|done|held)\b",rest)
+        # Whatever is left after the date/kind/status words must be filler, so real questions are not hijacked.
+        leftover=re.sub(self.DATE_PHRASE_RX," ",rest)
+        leftover=re.sub(r"\b(?:my|the|ones?|those|tasks?|meetings?|reminders?|alerts?|schedule|agenda|everything|all|of|it|them|pending|completed|finished|done|held|for|on|about|what|how|is|are|there|any|anything|i|do|have|and|then|also|day|in|it's|its)\b"," ",leftover).strip()
+        if leftover or not (kind or dm or status): return None
+        kind=kind or last["kind"]
+        date_part=dm.group(0) if dm else ""
+        if not date_part:
+            prev=re.search(self.DATE_PHRASE_RX,last["raw"].lower()); date_part=prev.group(0) if prev else ""
+        status_part=status.group(1) if status else ("" if dm or kind!=last["kind"] else "")
+        if not status:
+            prev_status=re.search(r"\b(pending|completed|finished|done|held)\b",last["raw"].lower())
+            status_part=prev_status.group(1) if prev_status else ""
+        noun={"task":"tasks","meeting":"meetings","reminder":"reminders"}.get(kind)
+        new=(f"do i have {status_part+' ' if status_part else ''}{noun} {date_part}" if noun else f"what do i have {date_part}").strip()
+        return kind,re.sub(r"\s+"," ",new)
+
+    def _handle_followup_query(self,raw):
+        rewritten=self._followup_rewrite(raw)
+        if not rewritten: return False
+        kind,question=rewritten
+        self._write_debug("Follow-up question",f"{raw} -> {question}")
+        self.log_intoy(raw,"followup_query",question)
+        if kind=="schedule": self._query_kat_schedule(question)
+        else: self._query_intoy(kind,question)
+        return True
+
     def _kat_schedule_scope(self,raw):
+        rng=self._date_range_from_text(raw)
+        if rng: return rng
         q=(raw or "").lower()
         now=datetime.now().date()
         if "yesterday" in q: return "yesterday", now-timedelta(days=1), now-timedelta(days=1)
@@ -2308,6 +2367,7 @@ Use KAT intents only for the user's own tasks, meetings, reminders, reports or n
 
     def _query_kat_schedule(self,raw):
         """Answer a schedule/combined-record question exclusively from the active SQLite DB."""
+        self._remember_query("schedule",raw)
         label,start,end=self._kat_schedule_scope(raw)
         start_s,end_s=start.isoformat(),end.isoformat(); q=(raw or "").lower()
         self.ensure_default_tasks(datetime.now().date())
@@ -2988,6 +3048,7 @@ Do not directly manipulate KAT's database; the application handles data actions 
         # generic memory/local intelligence so "yes", a task name, or an address
         # cannot be accidentally interpreted as a new request.
         if self._handle_intoy_context(raw): return
+        if self._handle_followup_query(raw): return
         personal_key=self._personal_question_key(raw)
         if personal_key and self._handle_personal_question(raw,personal_key): return
         nav_intent=self._navigation_intent(raw)
@@ -3033,6 +3094,7 @@ Do not directly manipulate KAT's database; the application handles data actions 
         self._launch_ai_job(raw)
 
     def _launch_ai_job(self,raw,force_web=False):
+        self._last_query=None  # a general/web question ends the task/meeting follow-up context
         self._ai_job_seq += 1; job=self._ai_job_seq; self._active_ai_job=job; self._ai_busy=True; self.stop_btn.setEnabled(True)
         status="Searching online, Boss…" if force_web or self._should_web_search(raw,None) else "Thinking, Boss…"
         self.set_intoy_state("thinking",status); self.intoy_msg.setToolTip("Intoy is working in the background. KAT remains usable."); self._perf_mark("ai_start")

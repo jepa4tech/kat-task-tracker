@@ -19,6 +19,8 @@ jobs:
         run: python SELF_TEST_V14.py
       - name: Ollama manager tests
         run: python tests/test_kat_ollama.py
+      - name: Follow-up question tests
+        run: python tests/test_followups.py
 
   ui-tests:
     runs-on: ubuntu-latest
