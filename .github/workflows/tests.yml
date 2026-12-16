@@ -21,6 +21,8 @@ jobs:
         run: python tests/test_kat_ollama.py
       - name: Follow-up question tests
         run: python tests/test_followups.py
+      - name: Updater tests
+        run: python tests/test_kat_updater.py
 
   ui-tests:
     runs-on: ubuntu-latest
@@ -35,6 +37,8 @@ jobs:
         run: pip install PySide6 numpy
       - name: Welcome and reset window tests
         run: python tests/test_welcome_ui.py
+      - name: Update screen tests
+        run: python tests/test_update_ui.py
 
   release-script:
     runs-on: windows-latest

@@ -21,7 +21,7 @@ try:  # PortAudio, the sound library behind sounddevice, ships in this helper pa
     binaries += collect_dynamic_libs("_sounddevice_data"); datas += collect_data_files("_sounddevice_data")
 except Exception:
     pass
-hidden = ["kat_ollama", "kat_welcome", "kat_qt_bootstrap", "intoy_local_intelligence",
+hidden = ["kat_ollama", "kat_welcome", "kat_updater", "kat_qt_bootstrap", "intoy_local_intelligence",
           "sounddevice", "numpy", "speech_recognition"] + collect_submodules("ddgs")
 
 a = Analysis(

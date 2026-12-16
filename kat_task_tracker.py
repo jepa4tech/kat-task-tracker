@@ -28,6 +28,9 @@ except ImportError as _qt_error:
 from intoy_local_intelligence import IntoyLocalEngine
 import kat_ollama
 import kat_welcome
+import kat_updater
+UPDATED_TO=next((a.split('=',1)[1] for a in sys.argv[1:] if a.startswith('--updated=')),None)
+UPDATE_FAILED=next((a.split('=',1)[1] for a in sys.argv[1:] if a.startswith('--update-failed=')),None)
 DEFAULT_AI_MODEL=kat_ollama.recommended_model()
 
 BASE=Path(__file__).resolve().parent
@@ -594,6 +597,9 @@ class KAT(QMainWindow):
     ai_done = Signal(object)
     ai_setup_progress = Signal(str, float)
     ai_setup_done = Signal(str, str)
+    update_checked = Signal(object, str, bool)
+    update_progress = Signal(str, float)
+    update_downloaded = Signal(object, str)
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"KAT Task Tracker V{APP_VERSION} — {APP_EDITION}")
@@ -671,6 +677,10 @@ class KAT(QMainWindow):
         self._ai_setup_running=False; self._ai_state='checking'
         QTimer.singleShot(450,lambda: self._start_ai_setup(user_requested=False))
         QTimer.singleShot(900,self._maybe_first_run)
+        self.update_checked.connect(self._on_update_checked); self.update_progress.connect(self._on_update_progress); self.update_downloaded.connect(self._on_update_downloaded)
+        self._update_busy=False; self._update_dialog=None
+        QTimer.singleShot(1500,self._announce_update_result)
+        if not SELF_CHECK and self._setting("auto_update_check","on")=="on": QTimer.singleShot(8000,lambda: self._check_for_updates(user=False))
         QTimer.singleShot(650,self._refresh_mic_devices)
         QTimer.singleShot(850,self._refresh_system_health)
     def init_db(self):
@@ -1577,7 +1587,14 @@ class KAT(QMainWindow):
 
         # System Health
         sv=page("System Health","Check the components KAT and Intoy rely on.")
-        c=card(sv,"Diagnostics and Status"); form=QFormLayout(); form.setSpacing(10); self.health_db=self.lab("Checking…","muted"); self.health_ollama=self.lab("Checking…","muted"); self.health_mic=self.lab("Checking…","muted"); self.health_wake=self.lab("Checking…","muted"); self.health_tts=self.lab("Checking…","muted"); form.addRow("Database",self.health_db); form.addRow("Ollama",self.health_ollama); form.addRow("Microphone",self.health_mic); form.addRow("Hey Intoy",self.health_wake); form.addRow("TTS / Speech",self.health_tts); info=self.lab(f"KAT V{APP_VERSION} {APP_EDITION}  •  {platform.system()} {platform.release()}  •  Database: {DB}","muted"); info.setWordWrap(True); form.addRow("About",info); diag=QPushButton("Run Diagnostics"); diag.setObjectName("primary"); diag.clicked.connect(self._refresh_system_health); form.addRow("System health",diag); c.addLayout(form); sv.addStretch()
+        c=card(sv,"Diagnostics and Status"); form=QFormLayout(); form.setSpacing(10); self.health_db=self.lab("Checking…","muted"); self.health_ollama=self.lab("Checking…","muted"); self.health_mic=self.lab("Checking…","muted"); self.health_wake=self.lab("Checking…","muted"); self.health_tts=self.lab("Checking…","muted"); form.addRow("Database",self.health_db); form.addRow("Ollama",self.health_ollama); form.addRow("Microphone",self.health_mic); form.addRow("Hey Intoy",self.health_wake); form.addRow("TTS / Speech",self.health_tts); info=self.lab(f"KAT V{APP_VERSION} {APP_EDITION}  •  {platform.system()} {platform.release()}  •  Database: {DB}","muted"); info.setWordWrap(True); form.addRow("About",info); diag=QPushButton("Run Diagnostics"); diag.setObjectName("primary"); diag.clicked.connect(self._refresh_system_health); form.addRow("System health",diag); c.addLayout(form)
+        c=card(sv,"Updates","Kat checks GitHub for new versions and always asks before installing. Your tasks, meetings and Intoy's memory are kept.")
+        form=QFormLayout(); form.setSpacing(10); form.addRow("Installed version",self.lab(APP_VERSION,"muted"))
+        self.update_status=self.lab("Not checked yet","muted"); self.update_status.setWordWrap(True); form.addRow("Status",self.update_status)
+        self.update_btn=QPushButton("Check for Updates"); self.update_btn.setObjectName("primary"); self.update_btn.clicked.connect(lambda: self._check_for_updates(user=True)); form.addRow("",self.update_btn)
+        self.set_auto_update=QCheckBox("Check for updates when Kat starts"); self.set_auto_update.setChecked(self._setting("auto_update_check","on")=="on")
+        self.set_auto_update.toggled.connect(lambda on: (self._set_setting("auto_update_check","on" if on else "off"), self.db.commit())); form.addRow("Automatic check",self.set_auto_update)
+        c.addLayout(form); sv.addStretch()
 
         self._show_settings_page(0)
         return w
@@ -1982,6 +1999,95 @@ class KAT(QMainWindow):
         self.refresh_all(); self._write_debug("Reset all data",str(dest))
         QMessageBox.information(self,"Reset All Data",f"All data was erased. A backup was saved here:\n{dest}")
         self._show_welcome(); return True
+
+    # ---- Updates (GitHub Releases, ask before installing) ----
+    def _update_log_path(self): return DATA_DIR/"update.log"
+
+    def _announce_update_result(self):
+        if UPDATED_TO:
+            self.respond(f"I've been updated to version {UPDATED_TO}. Everything you saved is still here.")
+        elif UPDATE_FAILED:
+            QMessageBox.warning(self,"Update not installed",f"Kat could not install version {UPDATE_FAILED}, so it kept version {APP_VERSION}. Nothing was lost.\n\nDetails are in:\n{self._update_log_path()}")
+
+    def _check_for_updates(self,user=False):
+        if self._update_busy: return
+        self._update_busy=True
+        if hasattr(self,"update_status"): self.update_status.setText("Checking…")
+        if hasattr(self,"update_btn"): self.update_btn.setEnabled(False)
+        def work():
+            try: self._safe_emit(self.update_checked,kat_updater.check(APP_VERSION),"",user)
+            except Exception as ex:
+                self._write_debug("Update check failed",ex); self._safe_emit(self.update_checked,None,str(ex),user)
+        threading.Thread(target=work,daemon=True).start()
+
+    def _on_update_checked(self,info,error,user):
+        self._update_busy=False
+        if hasattr(self,"update_btn"): self.update_btn.setEnabled(True)
+        stamp=datetime.now().strftime("%b %d, %I:%M %p")
+        if error:
+            if hasattr(self,"update_status"): self.update_status.setText(f"Couldn't check ({stamp}). Are you online?")
+            if user: QMessageBox.warning(self,"Check for Updates","Kat couldn't reach GitHub to check for updates. Check your internet connection and try again.")
+            return
+        if info is None:
+            if hasattr(self,"update_status"): self.update_status.setText(f"✓ Up to date (checked {stamp})")
+            if user: QMessageBox.information(self,"Check for Updates",f"You have the latest version of Kat ({APP_VERSION}).")
+            return
+        if hasattr(self,"update_status"): self.update_status.setText(f"Version {info.version} is available")
+        if not user and self._setting("update_skipped_version","")==info.version: return
+        self._offer_update(info)
+
+    def _offer_update(self,info):
+        box=QMessageBox(self); box.setWindowTitle("Update available"); box.setIcon(QMessageBox.Information)
+        box.setText(f"Kat {info.version} is available. You have {APP_VERSION}.")
+        box.setInformativeText("What's new:\n"+info.notes)
+        installable=kat_updater.is_installed_build() and kat_updater.install_target() is not None
+        install=box.addButton("Install now" if installable else "Open download page",QMessageBox.AcceptRole)
+        later=box.addButton("Later",QMessageBox.RejectRole); skip=box.addButton("Skip this version",QMessageBox.DestructiveRole)
+        box.setDefaultButton(install); box.exec()
+        clicked=box.clickedButton()
+        if clicked is skip:
+            self._set_setting("update_skipped_version",info.version); self.db.commit(); return
+        if clicked is not install: return
+        if not installable:
+            import webbrowser; webbrowser.open(info.page); return
+        self._start_update_download(info)
+
+    def _start_update_download(self,info):
+        from PySide6.QtWidgets import QProgressDialog
+        self._update_cancel=threading.Event(); self._update_busy=True
+        dlg=QProgressDialog(f"Downloading Kat {info.version}…","Cancel",0,100,self); dlg.setWindowTitle("Updating Kat"); dlg.setMinimumDuration(0); dlg.setAutoClose(False); dlg.setAutoReset(False)
+        dlg.canceled.connect(self._update_cancel.set); dlg.show(); self._update_dialog=dlg
+        def work():
+            try: self._safe_emit(self.update_downloaded,(info,kat_updater.download(info,progress=lambda t,p: self._safe_emit(self.update_progress,t,-1.0 if p is None else float(p)),cancel=self._update_cancel)),"")
+            except kat_updater.Cancelled: self._safe_emit(self.update_downloaded,None,"cancelled")
+            except Exception as ex:
+                self._write_debug("Update download failed",ex); self._safe_emit(self.update_downloaded,None,str(ex))
+        threading.Thread(target=work,daemon=True).start()
+
+    def _on_update_progress(self,text,pct):
+        if self._update_dialog is not None and pct>=0: self._update_dialog.setValue(int(pct))
+
+    def _on_update_downloaded(self,result,error):
+        self._update_busy=False
+        if self._update_dialog is not None: self._update_dialog.close(); self._update_dialog=None
+        if error=="cancelled": return
+        if error or not result:
+            QMessageBox.warning(self,"Update",f"The update could not be downloaded, so nothing was changed.\n\n{error}"); return
+        info,package=result
+        QMessageBox.information(self,"Update ready",f"Kat will close and reopen in about a minute to finish installing version {info.version}.\n\nYour tasks, meetings and Intoy's memory are kept.")
+        try:
+            kat_updater.log_line(self._update_log_path(),f"Starting update {APP_VERSION} -> {info.version}")
+            kat_updater.apply(package,info,self._update_log_path())
+        except Exception as ex:
+            QMessageBox.warning(self,"Update",f"The update could not start, so nothing was changed.\n\n{ex}"); return
+        self._quit_for_update()
+
+    def _quit_for_update(self):
+        try: self.stop_wake_word()
+        except Exception: pass
+        try: self.db.commit(); self.db.close()
+        except Exception: pass
+        QApplication.quit()
 
     def _play_wake_chime(self):
         try:
@@ -3554,7 +3660,22 @@ Do not directly manipulate KAT's database; the application handles data actions 
             reminders=self.db.execute("SELECT COUNT(*) FROM reminders WHERE substr(remind_at,1,10)=? AND status!='Done'",(today_s,)).fetchone()[0]
             self.tray.showMessage("KAT — Daily Summary",f"Today: {pending} pending task(s), {meetings} meeting(s), {reminders} reminder(s).",QSystemTrayIcon.Information,9000)
 
+def _headless_update():
+    """--update-now: check, download and install the newest release without any windows (used by automated tests)."""
+    log=DATA_DIR/"update.log"
+    try:
+        info=kat_updater.check(APP_VERSION)
+        if info is None: kat_updater.log_line(log,f"--update-now: {APP_VERSION} is up to date"); return 0
+        package=kat_updater.download(info)
+        kat_updater.log_line(log,f"--update-now: {APP_VERSION} -> {info.version}")
+        relaunch=[a for a in os.environ.get("KAT_UPDATE_RELAUNCH","").split("|") if a]
+        kat_updater.apply(package,info,log,relaunch_args=relaunch)
+        return 0
+    except Exception as ex:
+        kat_updater.log_line(log,f"--update-now failed: {ex!r}"); return 1
+
 if __name__=="__main__":
+    if "--update-now" in sys.argv: sys.exit(_headless_update())
     app=QApplication(sys.argv)
     icon_path=BASE/"assets"/"kat_icon.ico"
     if icon_path.exists(): app.setWindowIcon(QIcon(str(icon_path)))

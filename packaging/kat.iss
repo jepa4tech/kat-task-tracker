@@ -41,6 +41,11 @@ Type: filesandordirs; Name: "{app}\_internal"
 [Files]
 Source: "..\dist\{#MyAppName}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[UninstallDelete]
+; Files added by in-app updates are removed too (user data lives elsewhere and is kept).
+Type: filesandordirs; Name: "{app}\_internal"
+Type: filesandordirs; Name: "{app}.update-backup"
+
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; Tasks: desktopicon
