@@ -22,11 +22,14 @@ except ImportError as _qt_error:
 
 from intoy_local_intelligence import IntoyLocalEngine
 import kat_ollama
+import kat_welcome
 DEFAULT_AI_MODEL=kat_ollama.recommended_model()
 
 BASE=Path(__file__).resolve().parent
 APP_VERSION="1.4"
 APP_EDITION="Adaptive Intelligence"
+# WARNING: never change this value. A database whose marker differs is wiped once on start
+# (it was used to give V1.4 a clean start). Changing it would erase every user's data.
 DATA_BASELINE_EPOCH="V1.4-RC6-CLEAN"
 
 def _kat_data_dir():
@@ -653,6 +656,7 @@ class KAT(QMainWindow):
         self.ai_setup_progress.connect(self._on_ai_setup_progress); self.ai_setup_done.connect(self._on_ai_setup_done)
         self._ai_setup_running=False; self._ai_state='checking'
         QTimer.singleShot(450,lambda: self._start_ai_setup(user_requested=False))
+        QTimer.singleShot(900,self._maybe_first_run)
         QTimer.singleShot(650,self._refresh_mic_devices)
         QTimer.singleShot(850,self._refresh_system_health)
     def init_db(self):
@@ -1552,7 +1556,10 @@ class KAT(QMainWindow):
 
         # Backup
         bv=page("Backup","Protect your local KAT database and restore it when needed.")
-        c=card(bv,"Database Backup and Restore"); form=QFormLayout(); form.setSpacing(10); b1=QPushButton("Backup Now"); b1.setObjectName("primary"); b1.clicked.connect(self._backup_database); form.addRow("Create backup",b1); b2=QPushButton("Restore Backup…"); b2.setObjectName("secondary"); b2.clicked.connect(self._restore_database); form.addRow("Restore",b2); b3=QPushButton("Open Backup Folder"); b3.setObjectName("secondary"); b3.clicked.connect(self._open_backup_folder); form.addRow("Backup folder",b3); c.addLayout(form); bv.addStretch()
+        c=card(bv,"Database Backup and Restore"); form=QFormLayout(); form.setSpacing(10); b1=QPushButton("Backup Now"); b1.setObjectName("primary"); b1.clicked.connect(self._backup_database); form.addRow("Create backup",b1); b2=QPushButton("Restore Backup…"); b2.setObjectName("secondary"); b2.clicked.connect(self._restore_database); form.addRow("Restore",b2); b3=QPushButton("Open Backup Folder"); b3.setObjectName("secondary"); b3.clicked.connect(self._open_backup_folder); form.addRow("Backup folder",b3); c.addLayout(form)
+        c=card(bv,"Start Fresh","Run the first-run welcome again, or erase everything in Kat and start empty. Reset always makes a backup first, and keeps your settings.")
+        form=QFormLayout(); form.setSpacing(10); b4=QPushButton("Run Welcome Again"); b4.setObjectName("secondary"); b4.clicked.connect(self._show_welcome); form.addRow("Welcome",b4)
+        b5=QPushButton("Reset All Data…"); b5.setObjectName("danger"); b5.clicked.connect(self._reset_all_data); form.addRow("Erase everything",b5); c.addLayout(form); bv.addStretch()
 
         # System Health
         sv=page("System Health","Check the components KAT and Intoy rely on.")
@@ -1861,12 +1868,12 @@ class KAT(QMainWindow):
             self.ai_setup_btn.setEnabled(not self._ai_setup_running)
             self.ai_setup_btn.setText("Repair Intoy AI" if state=="ready" else "Set Up Intoy AI")
 
-    def _start_ai_setup(self,user_requested=False):
+    def _start_ai_setup(self,user_requested=False,skip_confirm=False):
         """At launch: start Ollama if installed and warm the model. On request: full install/download."""
         if self._ai_setup_running: return
         if self._runtime_intoy_ai!="on" and not user_requested: self._set_ai_state("off"); return
         model=self._runtime_intoy_model
-        if user_requested:
+        if user_requested and not skip_confirm:
             installed=bool(kat_ollama.find_installed()) or kat_ollama.is_running()
             have=kat_ollama.has_model(model) if kat_ollama.is_running() else False
             if not (installed and have):
@@ -1882,20 +1889,24 @@ class KAT(QMainWindow):
         if hasattr(self,"ai_progress") and user_requested: self.ai_progress.setVisible(True); self.ai_progress.setRange(0,0)
         threading.Thread(target=self._ai_setup_worker,args=(model,user_requested),daemon=True).start()
 
+    def _safe_emit(self,signal,*args):
+        try: signal.emit(*args)
+        except (RuntimeError,TypeError): pass  # window already closed while setup was running
+
     def _ai_setup_worker(self,model,user_requested):
         try:
             if user_requested:
-                kat_ollama.ensure_ready(model,progress=lambda t,p: self.ai_setup_progress.emit(t,-1.0 if p is None else float(p)),cancel=self._ai_setup_cancel)
+                kat_ollama.ensure_ready(model,progress=lambda t,p: self._safe_emit(self.ai_setup_progress,t,-1.0 if p is None else float(p)),cancel=self._ai_setup_cancel)
             else:
                 if not kat_ollama.is_running() and kat_ollama.find_installed():
-                    self.ai_setup_progress.emit("Starting Ollama",-1.0); kat_ollama.start()
+                    self._safe_emit(self.ai_setup_progress,"Starting Ollama",-1.0); kat_ollama.start()
             st=kat_ollama.status(model)
             if st=="ready": self._warm_ollama_worker()
-            self.ai_setup_done.emit(st,"")
+            self._safe_emit(self.ai_setup_done,st,"")
         except kat_ollama.Cancelled:
-            self.ai_setup_done.emit("error","Setup cancelled.")
+            self._safe_emit(self.ai_setup_done,"error","Setup cancelled.")
         except Exception as ex:
-            self._write_debug("Intoy AI setup failed",ex); self.ai_setup_done.emit("error",str(ex))
+            self._write_debug("Intoy AI setup failed",ex); self._safe_emit(self.ai_setup_done,"error",str(ex))
 
     def _on_ai_setup_progress(self,text,pct):
         if hasattr(self,"ai_status_label"): self.ai_status_label.setText(text+(f" — {pct:.0f}%" if pct>=0 else "…"))
@@ -1913,6 +1924,49 @@ class KAT(QMainWindow):
         elif state=="ready" and getattr(self,"_announce_ai_ready",False):
             self.respond("My AI brain is ready, Boss.")
         if hasattr(self,"health_ollama"): self._refresh_system_health()
+
+    # ---- First-run welcome and Reset all data ----
+    OPERATIONAL_TABLES=("tasks","meetings","reminders","activity_log","edit_history","intoy_memory","intoy_learned_expressions","default_task_templates","meeting_notification_log")
+
+    def _maybe_first_run(self):
+        if self._setting("welcome_done","")=="1": return
+        has_data=any(self.db.execute(f"SELECT 1 FROM {t} LIMIT 1").fetchone() for t in ("tasks","meetings","reminders","intoy_memory"))
+        if has_data:  # an existing user upgrading: never interrupt them with the welcome
+            self._set_setting("welcome_done","1"); self.db.commit(); return
+        self._show_welcome()
+
+    def _show_welcome(self):
+        d=kat_welcome.WelcomeDialog(self)
+        accepted=d.exec()==QDialog.Accepted
+        self._refresh_mic_devices(); self.refresh_all()
+        if not accepted: return False
+        name=kat_welcome.first_name(d.result_data.get("name",""))
+        if d.result_data.get("setup_ai"): self._start_ai_setup(user_requested=True,skip_confirm=True)
+        self.respond(f"Welcome, {name}! I'll call you Boss. I'm ready when you are." if name else "Welcome! I'm ready when you are, Boss.")
+        return True
+
+    def _backup_to(self,label):
+        folder=DATA_DIR/"backups"; folder.mkdir(exist_ok=True); dest=folder/f"kat_tracker_{label}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.db"
+        self.db.commit(); target=sqlite3.connect(dest); self.db.backup(target); target.close(); return dest
+
+    def _reset_all_data(self):
+        from PySide6.QtWidgets import QInputDialog
+        if QMessageBox.warning(self,"Reset All Data","This erases ALL tasks, meetings, reminders, history and everything Intoy remembers about you.\n\n"
+                               "A backup is saved first, and your settings are kept.\n\nContinue?",QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes: return False
+        text,ok=QInputDialog.getText(self,"Confirm Reset","Type RESET to erase all data:")
+        if not ok or text.strip().upper()!="RESET":
+            QMessageBox.information(self,"Reset All Data","Nothing was changed."); return False
+        try: dest=self._backup_to("before_reset")
+        except Exception as ex:
+            QMessageBox.warning(self,"Reset All Data",f"The backup failed, so nothing was erased.\n\n{ex}"); return False
+        for t in self.OPERATIONAL_TABLES: self.db.execute(f"DELETE FROM {t}")
+        try: self.db.execute("DELETE FROM sqlite_sequence WHERE name IN (%s)"%",".join("?"*len(self.OPERATIONAL_TABLES)),self.OPERATIONAL_TABLES)
+        except sqlite3.OperationalError: pass
+        self._set_setting("welcome_done","0"); self.db.commit()
+        self._conversation=[]; self._last_task_results=[]; self._pending_intoy=None
+        self.refresh_all(); self._write_debug("Reset all data",str(dest))
+        QMessageBox.information(self,"Reset All Data",f"All data was erased. A backup was saved here:\n{dest}")
+        self._show_welcome(); return True
 
     def _play_wake_chime(self):
         try:
