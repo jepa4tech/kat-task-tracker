@@ -35,10 +35,11 @@ def ask(text):
 
 r = ask("do I have task for today"); check("don't have any" in r, f"no tasks today ({r})")
 r = ask("how about tomorrow?"); check("Prepare payroll" in r and not web, f"'how about tomorrow?' answers tomorrow's tasks, no web search ({r})")
-r = ask("what about friday"); check(("Clean desk" in r or fri == tomorrow) and not web, f"'what about friday' uses the weekday ({r})")
 r = ask("and meetings?"); check("Sync" in r and not web, f"'and meetings?' switches to meetings, keeping the date ({r})")
+r = ask("what about friday"); check("matching meeting" in r and (("Sync" in r) == (fri == tomorrow)) and not web, f"'what about friday' keeps meetings and moves to Friday ({r})")
+ask("do I have task for today"); r = ask("what about friday"); check("Clean desk" in r and not web, f"'what about friday' uses the weekday ({r})")
 ask("do I have task for today"); r = ask("tomorrow?"); check("Prepare payroll" in r, f"bare 'tomorrow?' works as a follow-up ({r})")
-ask("do I have task for today"); r = ask("how about next week"); check("tasks" in r and not web, f"'how about next week' stays a task question ({r})")
+ask("do I have task for today"); r = ask("how about next week"); check("matching task" in r and not web, f"'how about next week' stays a task question ({r})")
 ask("do I have task for today"); r = ask("how about japan"); check(bool(web), "unrelated follow-ups ('how about japan') are not hijacked")
 r = ask("how about tomorrow"); check(bool(web), "after a general question, follow-up memory is cleared")
 ask("what do I have today"); r = ask("how about tomorrow"); check("Prepare payroll" in r and "Sync" in r, f"schedule follow-up covers tasks and meetings ({r})")
