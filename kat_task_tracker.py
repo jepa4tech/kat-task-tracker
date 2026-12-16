@@ -21,6 +21,8 @@ except ImportError as _qt_error:
     raise SystemExit(1)
 
 from intoy_local_intelligence import IntoyLocalEngine
+import kat_ollama
+DEFAULT_AI_MODEL=kat_ollama.recommended_model()
 
 BASE=Path(__file__).resolve().parent
 APP_VERSION="1.4"
@@ -573,6 +575,8 @@ class KAT(QMainWindow):
     wake_heard = Signal(str)
     wake_status = Signal(str)
     ai_done = Signal(object)
+    ai_setup_progress = Signal(str, float)
+    ai_setup_done = Signal(str, str)
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"KAT Task Tracker V{APP_VERSION} — {APP_EDITION}")
@@ -646,7 +650,9 @@ class KAT(QMainWindow):
         self.tts_timer.setInterval(160)
 
         QTimer.singleShot(250,self.start_wake_word)
-        QTimer.singleShot(450,self._warm_ollama_async)
+        self.ai_setup_progress.connect(self._on_ai_setup_progress); self.ai_setup_done.connect(self._on_ai_setup_done)
+        self._ai_setup_running=False; self._ai_state='checking'
+        QTimer.singleShot(450,lambda: self._start_ai_setup(user_requested=False))
         QTimer.singleShot(650,self._refresh_mic_devices)
         QTimer.singleShot(850,self._refresh_system_health)
     def init_db(self):
@@ -674,13 +680,17 @@ class KAT(QMainWindow):
         CREATE INDEX IF NOT EXISTS idx_learned_intent ON intoy_learned_expressions(intent,enabled);
         """)
         defaults=[
-            ("intoy_model","llama3.2:3b"),("intoy_ai","on"),("wake_word","on"),("web_enabled","on"),
+            ("intoy_model",DEFAULT_AI_MODEL),("intoy_ai","on"),("wake_word","on"),("web_enabled","on"),
             ("silence_seconds","0.75"),("max_listen_seconds","12"),("continuous_voice","on"),("followup_seconds","12"),
             ("ollama_keep_alive","30m"),("memory_enabled","on"),("adaptive_learning","on"),("microphone_device","default"),("mic_sensitivity","normal"),
             ("voice_enabled","on"),("meeting_notifications","on"),("meeting_voice_notifications","on"),("meeting_bell_5min","on"),("meeting_notification_minutes","30,20,10,5"),("meeting_notification_sound","Bell 1"),("reminder_notifications","on"),("task_notifications","on"),
             ("daily_summary","off"),("confirm_delete","on"),("start_minimized","off"),("date_format","MMM d, yyyy"),
             ("appearance_theme","Light"),("accent_color","Purple"),("interface_font_family","Segoe UI"),("interface_font_size","13"),("interface_font_weight","Regular"),("interface_text_contrast","Standard")]
         for key,value in defaults: self.db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)",(key,value))
+        # V1.5: move installs still on the old small default model to the recommended qwen3 model once.
+        if not self.db.execute("SELECT 1 FROM settings WHERE key='ai_model_migrated_v15'").fetchone():
+            self.db.execute("UPDATE settings SET value=? WHERE key='intoy_model' AND value=?",(DEFAULT_AI_MODEL,kat_ollama.OLD_DEFAULT_MODEL))
+            self.db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('ai_model_migrated_v15','1')")
         def addcol(table,name,decl):
             cols={r[1] for r in self.db.execute(f"PRAGMA table_info({table})").fetchall()}
             if name not in cols: self.db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
@@ -729,7 +739,7 @@ class KAT(QMainWindow):
         self._runtime_silence_seconds=float(self._setting("silence_seconds","0.75"))
         self._runtime_max_listen_seconds=float(self._setting("max_listen_seconds","12"))
         self._runtime_wake_word=self._setting("wake_word","on")
-        self._runtime_intoy_model=self._setting("intoy_model","llama3.2:3b")
+        self._runtime_intoy_model=self._setting("intoy_model",DEFAULT_AI_MODEL)
         self._runtime_intoy_ai=self._setting("intoy_ai","on")
         self._runtime_web_enabled=self._setting("web_enabled","on")
         self._runtime_continuous_voice=self._setting("continuous_voice","on")
@@ -834,7 +844,7 @@ class KAT(QMainWindow):
             "continuous_voice":"on" if self.set_continuous.isChecked() else "off",
             "voice_enabled":"on" if self.set_voice.isChecked() else "off",
             "followup_seconds":str(self.set_followup.value()),
-            "intoy_model":self.set_model.text().strip() or "llama3.2:3b",
+            "intoy_model":self.set_model.text().strip() or DEFAULT_AI_MODEL,
             "web_enabled":"on" if self.set_web.isChecked() else "off",
             "intoy_ai":"on" if self.set_ai.isChecked() else "off",
             "ollama_keep_alive":self.set_keepalive.currentText(),
@@ -917,7 +927,7 @@ class KAT(QMainWindow):
 
     def _test_ollama(self):
         try:
-            req=urllib.request.Request("http://127.0.0.1:11434/api/tags")
+            req=urllib.request.Request(kat_ollama.OLLAMA_URL+"/api/tags")
             with urllib.request.urlopen(req,timeout=3) as r: data=json.loads(r.read().decode())
             names=[m.get("name","") for m in data.get("models",[])]; QMessageBox.information(self,"Ollama",("Connected.\nModels: "+", ".join(names[:8])) if names else "Connected to Ollama.")
         except Exception as ex: QMessageBox.warning(self,"Ollama","Ollama is not reachable at 127.0.0.1:11434.")
@@ -932,10 +942,8 @@ class KAT(QMainWindow):
         try: ok=self.db.execute("PRAGMA integrity_check").fetchone()[0].lower()=="ok"
         except Exception: ok=False
         self._set_health(self.health_db,ok,"Healthy" if ok else "Needs attention")
-        try:
-            with urllib.request.urlopen("http://127.0.0.1:11434/api/tags",timeout=1.5) as r: r.read(); o=True
-        except Exception: o=False
-        self._set_health(self.health_ollama,o,"Connected" if o else "Not running")
+        st=kat_ollama.status(self._runtime_intoy_model)
+        self._set_health(self.health_ollama,st=="ready",{"ready":f"Ready ({self._runtime_intoy_model})","model_missing":f"Running, model {self._runtime_intoy_model} not downloaded","stopped":"Installed, not running","not_installed":"Not installed"}.get(st,st))
         try: self._get_input_device(); m=True
         except Exception: m=False
         self._set_health(self.health_mic,m,"Available" if m else "No usable input")
@@ -1512,7 +1520,7 @@ class KAT(QMainWindow):
 
         # AI
         av=page("AI & Model","Configure local Ollama reasoning and Intoy Online Intelligence for fresh information.")
-        c=card(av,"Reasoning and Online Intelligence","Current questions can search the web first; Ollama then reasons over the fresh results when available. Web results still remain usable if Ollama is temporarily offline."); form=QFormLayout(); form.setSpacing(10); self.set_model=QLineEdit(self._setting("intoy_model","llama3.2:3b")); form.addRow("Ollama model",self.set_model); self.set_web=QCheckBox("Allow web search for fresh information"); self.set_web.setChecked(self._setting("web_enabled","on")=="on"); form.addRow("Web search",self.set_web); self.set_ai=QCheckBox("Enable local Ollama AI fallback"); self.set_ai.setChecked(self._setting("intoy_ai","on")=="on"); form.addRow("Local AI",self.set_ai); self.set_keepalive=QComboBox(); self.set_keepalive.addItems(["5m","15m","30m","1h"]); self.set_keepalive.setCurrentText(self._setting("ollama_keep_alive","30m")); form.addRow("Keep model warm",self.set_keepalive); test=QPushButton("Test Ollama"); test.setObjectName("secondary"); test.clicked.connect(self._test_ollama); form.addRow("Connection",test); c.addLayout(form); av.addStretch()
+        c=card(av,"Reasoning and Online Intelligence","Current questions can search the web first; Ollama then reasons over the fresh results when available. Web results still remain usable if Ollama is temporarily offline."); form=QFormLayout(); form.setSpacing(10); self.set_model=QLineEdit(self._setting("intoy_model",DEFAULT_AI_MODEL)); self.set_model.setPlaceholderText(f"Recommended for this computer: {DEFAULT_AI_MODEL}"); form.addRow("Ollama model",self.set_model); self.ai_status_label=self.lab("Checking…","muted"); form.addRow("Intoy AI status",self.ai_status_label); self.ai_setup_btn=QPushButton("Set Up Intoy AI"); self.ai_setup_btn.setObjectName("primary"); self.ai_setup_btn.clicked.connect(lambda: self._start_ai_setup(user_requested=True)); form.addRow("Install / repair",self.ai_setup_btn); self.ai_progress=QProgressBar(); self.ai_progress.setVisible(False); self.ai_progress.setTextVisible(True); form.addRow("",self.ai_progress); self.set_web=QCheckBox("Allow web search for fresh information"); self.set_web.setChecked(self._setting("web_enabled","on")=="on"); form.addRow("Web search",self.set_web); self.set_ai=QCheckBox("Enable local Ollama AI fallback"); self.set_ai.setChecked(self._setting("intoy_ai","on")=="on"); form.addRow("Local AI",self.set_ai); self.set_keepalive=QComboBox(); self.set_keepalive.addItems(["5m","15m","30m","1h"]); self.set_keepalive.setCurrentText(self._setting("ollama_keep_alive","30m")); form.addRow("Keep model warm",self.set_keepalive); test=QPushButton("Test Ollama"); test.setObjectName("secondary"); test.clicked.connect(self._test_ollama); form.addRow("Connection",test); c.addLayout(form); av.addStretch()
 
         # Memory
         mv=page("Intoy Memory","Review the durable facts and preferences Intoy can recall later.")
@@ -1826,12 +1834,85 @@ class KAT(QMainWindow):
 
     def _warm_ollama_worker(self):
         try:
-            payload=json.dumps({"model":self._runtime_intoy_model,"prompt":"","stream":False,"keep_alive":self._runtime_ollama_keep_alive,"options":{"num_predict":1}}).encode()
-            req=urllib.request.Request("http://127.0.0.1:11434/api/generate",data=payload,headers={"Content-Type":"application/json"})
+            payload=json.dumps({"model":self._runtime_intoy_model,"prompt":"","stream":False,"keep_alive":self._runtime_ollama_keep_alive,"options":{"num_predict":1},**kat_ollama.chat_extras(self._runtime_intoy_model)}).encode()
+            req=urllib.request.Request(kat_ollama.OLLAMA_URL+"/api/generate",data=payload,headers={"Content-Type":"application/json"})
             with urllib.request.urlopen(req,timeout=25) as r: r.read()
             self._write_debug("Ollama warmup","ready")
         except Exception as ex:
             self._write_debug("Ollama warmup skipped",ex)
+
+    # ---- Intoy AI setup (Ollama install / start / model download) ----
+    AI_STATE_TEXT={
+        "checking":"Checking…","ready":"✓ Ready","starting":"Starting Ollama…","not_installed":"Not installed — press Set Up Intoy AI",
+        "model_missing":"Model not downloaded — press Set Up Intoy AI","stopped":"Ollama is installed but not running","working":"Setting up…",
+        "off":"Turned off in Settings","error":"Setup failed — see message"}
+
+    def _ai_unavailable_message(self):
+        if self._runtime_intoy_ai!="on": return "My local AI brain is turned off. Turn on Local AI in Settings → AI & Model."
+        if self._ai_setup_running: return "I'm still setting up my AI brain. Tasks, meetings and reminders work now; general questions will work when the setup finishes."
+        if self._ai_state in ("not_installed","model_missing","error"): return "My AI brain isn't set up yet. Open Settings → AI & Model and press Set Up Intoy AI. Tasks, meetings and reminders still work."
+        return "My local AI brain didn't answer. I'll try to restart it; please ask again in a moment."
+
+    def _set_ai_state(self,state,detail=""):
+        self._ai_state=state
+        if hasattr(self,"ai_status_label"):
+            self.ai_status_label.setText(self.AI_STATE_TEXT.get(state,state)+(f" ({detail})" if detail and state=="ready" else ""))
+        if hasattr(self,"ai_setup_btn"):
+            self.ai_setup_btn.setEnabled(not self._ai_setup_running)
+            self.ai_setup_btn.setText("Repair Intoy AI" if state=="ready" else "Set Up Intoy AI")
+
+    def _start_ai_setup(self,user_requested=False):
+        """At launch: start Ollama if installed and warm the model. On request: full install/download."""
+        if self._ai_setup_running: return
+        if self._runtime_intoy_ai!="on" and not user_requested: self._set_ai_state("off"); return
+        model=self._runtime_intoy_model
+        if user_requested:
+            installed=bool(kat_ollama.find_installed()) or kat_ollama.is_running()
+            have=kat_ollama.has_model(model) if kat_ollama.is_running() else False
+            if not (installed and have):
+                parts=[]
+                if not installed: parts.append(f"Ollama (free, about {kat_ollama.INSTALLER_SIZE_GB.get(kat_ollama.system_name(),1):g} GB)")
+                if not have: parts.append(f"the AI model {model} (about {kat_ollama.MODEL_SIZES_GB.get(model,5):g} GB)")
+                need=kat_ollama.space_needed_gb(model,not installed)
+                msg=("Intoy needs "+" and ".join(parts)+" to think. This is a one-time download from Ollama's official site.\n\n"
+                     f"Free space needed: about {need:g} GB (you have {kat_ollama.free_disk_gb():.0f} GB).\n"
+                     "You can keep using Kat while it downloads.\n\nDownload and set up now?")
+                if QMessageBox.question(self,"Set Up Intoy AI",msg)!=QMessageBox.Yes: return
+        self._announce_ai_ready=user_requested; self._ai_setup_running=True; self._ai_setup_cancel=threading.Event(); self._set_ai_state("working" if user_requested else "checking")
+        if hasattr(self,"ai_progress") and user_requested: self.ai_progress.setVisible(True); self.ai_progress.setRange(0,0)
+        threading.Thread(target=self._ai_setup_worker,args=(model,user_requested),daemon=True).start()
+
+    def _ai_setup_worker(self,model,user_requested):
+        try:
+            if user_requested:
+                kat_ollama.ensure_ready(model,progress=lambda t,p: self.ai_setup_progress.emit(t,-1.0 if p is None else float(p)),cancel=self._ai_setup_cancel)
+            else:
+                if not kat_ollama.is_running() and kat_ollama.find_installed():
+                    self.ai_setup_progress.emit("Starting Ollama",-1.0); kat_ollama.start()
+            st=kat_ollama.status(model)
+            if st=="ready": self._warm_ollama_worker()
+            self.ai_setup_done.emit(st,"")
+        except kat_ollama.Cancelled:
+            self.ai_setup_done.emit("error","Setup cancelled.")
+        except Exception as ex:
+            self._write_debug("Intoy AI setup failed",ex); self.ai_setup_done.emit("error",str(ex))
+
+    def _on_ai_setup_progress(self,text,pct):
+        if hasattr(self,"ai_status_label"): self.ai_status_label.setText(text+(f" — {pct:.0f}%" if pct>=0 else "…"))
+        if hasattr(self,"ai_progress") and self.ai_progress.isVisible():
+            if pct<0: self.ai_progress.setRange(0,0)
+            else: self.ai_progress.setRange(0,100); self.ai_progress.setValue(int(pct))
+
+    def _on_ai_setup_done(self,state,error):
+        self._ai_setup_running=False
+        if hasattr(self,"ai_progress"): self.ai_progress.setVisible(False)
+        self._set_ai_state(state,self._runtime_intoy_model)
+        self._write_debug("Intoy AI status",f"{state} {error}".strip())
+        if state=="error" and error:
+            QMessageBox.warning(self,"Intoy AI setup",error+"\n\nKat still works for tasks, meetings and reminders. You can retry from Settings → AI & Model.")
+        elif state=="ready" and getattr(self,"_announce_ai_ready",False):
+            self.respond("My AI brain is ready, Boss.")
+        if hasattr(self,"health_ollama"): self._refresh_system_health()
 
     def _play_wake_chime(self):
         try:
@@ -2059,11 +2140,11 @@ Tasks are date-based work items, not timed alarms. Default routine duties are co
 Use complete_task only for an explicit command to finish a specific task, not for questions about completed tasks.
 Use delete_task, delete_meeting, or delete_reminder only when the user explicitly asks to delete, remove, erase, or cancel that KAT record. The app will find the record and require confirmation before changing anything.
 Use KAT intents only for the user's own tasks, meetings, reminders, reports or navigation. KAT navigation includes Overview, Tasks, Meetings, Reminders, Reports, Settings, General, Intoy, AI & Model, Memory, Notifications, Audio/Microphone, Backup, System Health and Default Task Settings. For general knowledge/conversation, intent=unknown. needs_web=true only when fresh internet information is required. Never invent missing fields."""
-        payload=json.dumps({"model":self._runtime_intoy_model,"stream":False,"format":schema,"keep_alive":self._runtime_ollama_keep_alive,"options":{"temperature":0,"num_predict":110,"num_ctx":2048},"messages":[{"role":"system","content":system},{"role":"user","content":raw}]}).encode()
-        req=urllib.request.Request("http://127.0.0.1:11434/api/chat",data=payload,headers={"Content-Type":"application/json"})
+        payload=json.dumps({"model":self._runtime_intoy_model,"stream":False,"format":schema,"keep_alive":self._runtime_ollama_keep_alive,"options":{"temperature":0,"num_predict":110,"num_ctx":2048},**kat_ollama.chat_extras(self._runtime_intoy_model),"messages":[{"role":"system","content":system},{"role":"user","content":raw}]}).encode()
+        req=urllib.request.Request(kat_ollama.OLLAMA_URL+"/api/chat",data=payload,headers={"Content-Type":"application/json"})
         try:
             with urllib.request.urlopen(req,timeout=16) as r: outer=json.loads(r.read().decode())
-            data=json.loads(outer["message"]["content"]); return data if isinstance(data,dict) else None
+            data=json.loads(kat_ollama.strip_thinking(outer["message"]["content"])); return data if isinstance(data,dict) else None
         except Exception as ex: self._write_debug("Ollama intent failed",ex); return None
     def _query_intoy(self,kind,raw,ai=None):
         q=raw.lower(); ai=ai or {}; now=datetime.now(); self.ensure_default_tasks(now.date())
@@ -2651,11 +2732,11 @@ Use remembered information only when it is relevant. Do not claim to remember in
 If web results are supplied, they are the authoritative evidence for facts that may have changed after model training. Prefer official/manufacturer sources when present and use the fresh results instead of stale built-in knowledge. Mention source names naturally when useful, but NEVER print or reconstruct raw URLs. Never claim a product or event is nonexistent merely because it is newer than your training if the supplied web results show that it exists. If no web results are supplied, never pretend that you browsed.
 Do not directly manipulate KAT's database; the application handles data actions through deterministic commands. Never present tasks, meetings, reminders, schedules or KAT history unless the deterministic application supplied those current records; do not reconstruct them from memory or conversation.{web_context}"""
         messages=[{"role":"system","content":system}]; messages.extend(conversation[-4:]); messages.append({"role":"user","content":raw})
-        payload=json.dumps({"model":self._runtime_intoy_model,"stream":False,"keep_alive":self._runtime_ollama_keep_alive,"messages":messages,"options":{"temperature":0.2,"num_predict":max_tokens,"num_ctx":2048}}).encode()
-        req=urllib.request.Request("http://127.0.0.1:11434/api/chat",data=payload,headers={"Content-Type":"application/json"})
+        payload=json.dumps({"model":self._runtime_intoy_model,"stream":False,"keep_alive":self._runtime_ollama_keep_alive,"messages":messages,"options":{"temperature":0.2,"num_predict":max_tokens,"num_ctx":2048},**kat_ollama.chat_extras(self._runtime_intoy_model)}).encode()
+        req=urllib.request.Request(kat_ollama.OLLAMA_URL+"/api/chat",data=payload,headers={"Content-Type":"application/json"})
         try:
             with urllib.request.urlopen(req,timeout=40) as r: outer=json.loads(r.read().decode())
-            return self._strip_web_urls(outer["message"]["content"].strip())
+            return self._strip_web_urls(kat_ollama.strip_thinking(outer["message"]["content"]))
         except Exception as ex: self._write_debug("Ollama chat failed",ex); return None
     def _ai_normalized_creation(self, raw, ai):
         if not ai: return raw
@@ -2968,7 +3049,7 @@ Do not directly manipulate KAT's database; the application handles data actions 
                     self.respond(answer+source_text,speak_text=answer)
                     return
                 self.respond(answer); return
-            self.respond("My local AI brain is unavailable. Make sure Ollama is running, then try again.")
+            self.respond(self._ai_unavailable_message())
             return
         self.respond("I couldn't finish that request. Please try again.")
 

@@ -17,3 +17,5 @@ jobs:
           python-version: "3.12"
       - name: Headless self-test
         run: python SELF_TEST_V14.py
+      - name: Ollama manager tests
+        run: python tests/test_kat_ollama.py

@@ -1,0 +1,18 @@
+name: Ollama install check
+on:
+  workflow_dispatch:
+jobs:
+  install-and-chat:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Ollama with Kat's installer, pull a small qwen3, ask a question
+        run: python tests/integration_ollama.py qwen3:0.6b

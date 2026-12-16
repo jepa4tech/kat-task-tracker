@@ -1,5 +1,7 @@
 import sys, urllib.request, json, platform
-print("KAT V1.4 — Intoy Setup Check")
+import kat_ollama
+MODEL=kat_ollama.recommended_model()
+print("KAT — Intoy Setup Check")
 print("Python:",sys.version.split()[0])
 print("OS:",platform.platform())
 try:
@@ -8,7 +10,7 @@ try:
     models=[m.get("name","?") for m in data.get("models",[])]
     print("Ollama: OK")
     print("Models:",", ".join(models) or "(none)")
-    print("llama3.2:3b:","READY" if any(x.startswith("llama3.2:3b") for x in models) else "NOT FOUND - run the platform setup script")
+    print(MODEL+":","READY" if MODEL in models else "NOT FOUND - press Set Up Intoy AI in Kat (Settings > AI & Model)")
 except Exception as e:
     print("Ollama: NOT REACHABLE",e)
 for name in ["sounddevice","speech_recognition","numpy","ddgs","PySide6"]:
