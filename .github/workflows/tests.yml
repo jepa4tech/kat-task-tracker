@@ -44,11 +44,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Release New Version.bat (dry run)
-        shell: cmd
+        shell: pwsh
         env:
           KAT_RELEASE_DRYRUN: "1"
           GH_TOKEN: ${{ github.token }}
         run: |
-          (echo.& echo Faster follow-up answers& echo Y) | call "Release New Version.bat" > out.txt 2>&1
-          type out.txt
-          findstr /c:"RELEASE-SCRIPT-DRYRUN-OK v1.5.0" out.txt
+          # Answers typed exactly as a person would: Enter (accept version), notes, Y
+          [IO.File]::WriteAllText("answers.txt", "`r`nFaster follow-up answers`r`nY`r`n")
+          cmd /c '"Release New Version.bat" < answers.txt > out.txt 2>&1'
+          Get-Content out.txt
+          if (-not (Select-String -Path out.txt -SimpleMatch "RELEASE-SCRIPT-DRYRUN-OK v1.5.0")) { exit 1 }
+          if (-not (Select-String -Path out.txt -SimpleMatch "Faster follow-up answers")) { exit 1 }

@@ -62,6 +62,7 @@ echo.
 set "VERSION=!NEXT!"
 set /p "VERSION=Version to release [!NEXT!]: "
 set "VERSION=!VERSION: =!"
+if "!VERSION!"=="" set "VERSION=!NEXT!"
 if /i "!VERSION:~0,1!"=="v" set "VERSION=!VERSION:~1!"
 rem (a pipe would run in a new cmd without delayed expansion, so check via a file)
 > "%TEMP%\kat_version_check.txt" echo(!VERSION!
@@ -92,6 +93,7 @@ echo.
 echo Ready to build, test and publish KAT v!VERSION! for Windows and Mac.
 set "OK="
 set /p "OK=Type Y to continue: "
+set "OK=!OK: =!"
 if /i not "!OK!"=="Y" (
   echo Cancelled. Nothing was released.
   goto :end
