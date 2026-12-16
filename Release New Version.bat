@@ -63,7 +63,9 @@ set "VERSION=!NEXT!"
 set /p "VERSION=Version to release [!NEXT!]: "
 set "VERSION=!VERSION: =!"
 if /i "!VERSION:~0,1!"=="v" set "VERSION=!VERSION:~1!"
-echo(!VERSION!| findstr /r "^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$" >nul
+rem (a pipe would run in a new cmd without delayed expansion, so check via a file)
+> "%TEMP%\kat_version_check.txt" echo(!VERSION!
+findstr /r "^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$" "%TEMP%\kat_version_check.txt" >nul
 if errorlevel 1 (
   echo   Please type a version like 1.5.1
   goto :ask_version
