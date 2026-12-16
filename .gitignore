@@ -1,0 +1,17 @@
+# Personal data never goes into the repo
+/kat_tracker.db
+/kat_tracker.db-journal
+*.log
+kat_startup_error.txt
+_backup_before_fix/
+backup*/
+
+# Python / build output
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec
+.venv/
+KAT.iconset/
+KAT.icns

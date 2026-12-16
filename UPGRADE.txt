@@ -1,0 +1,44 @@
+UPGRADE TO KAT V1.4 — ADAPTIVE INTELLIGENCE RC8
+================================================
+
+V1.4 remains separate from the V1.3 Intelligent Core baseline. Keep V1.3 as a fallback
+until RC8 is smoke-tested on the actual Windows target.
+
+RC8 MEMORY CHANGES
+------------------
+- Intoy now stores stable personal facts as clean key/value records.
+  Example: Name -> Juan Dela Cruz instead of my name -> My name is Juan Dela Cruz.
+- Legacy sentence-shaped memories are normalized automatically on startup.
+- Canonical duplicate keys are merged/updated instead of accumulating duplicate memories.
+- RC8 keeps the RC6 clean-data epoch, so this migration does NOT wipe legitimate RC7 data.
+
+RC8 MEETING NOTIFICATION CHANGES
+--------------------------------
+- Meeting countdown minutes are editable globally in Settings -> Notifications.
+- The starter preset remains 30,20,10,5 but it is no longer hard-coded.
+- Four built-in ~10-second notification bells are included, plus Silent.
+- Each Meeting can optionally override the global notification minutes and sound.
+- The closest/final configured warning plays the selected bell; all configured intervals
+  still show popup notifications and can use Intoy voice announcements.
+- Persistent notification logging still prevents duplicate interval firing.
+
+PRESERVED RC7 ONLINE INTELLIGENCE
+---------------------------------
+- Simple fresh/current lookups use the Fast Web path and skip Ollama when synthesis is not needed.
+- Reasoning-heavy requests still use Ollama over live evidence.
+- Search retrieval remains compacted to up to 3 results with a 5-minute repeat-query cache.
+- Visible answers/source footers show site names only; raw URLs are hidden.
+- Explicit "search online" still forces live web retrieval.
+
+DATA / COMMAND SAFETY
+---------------------
+- Current KAT Tasks, Meetings, Reminders and schedules remain SQLite-only.
+- Personal questions remain memory-first and private facts are not searched online.
+- Delete/Cancel and Done/Complete retain Find -> Confirm -> Execute protection.
+
+TESTING / BUILD
+---------------
+Run: py SELF_TEST_V14.py
+Build: BUILD_WINDOWS.bat
+
+BUILD_WINDOWS.bat reruns the regression suite and stops packaging on any failure.

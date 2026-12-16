@@ -1,0 +1,38 @@
+KAT V1.4 — ADAPTIVE INTELLIGENCE RC8 TEST REPORT
+=================================================
+Test suite: SELF_TEST_V14.py
+Result: PASS — 131 headless core/regression checks passed.
+
+RC8 MEMORY NORMALIZATION
+------------------------
+- Personal facts are stored as clean fields and values (Name -> Juan), not duplicated phrases
+  (my name -> My name is Juan).
+- Legacy memory rows are normalized automatically on startup without wiping legitimate RC7 data.
+- Canonical duplicate keys update one existing memory instead of creating duplicates.
+- Personal memory retrieval continues to accept natural wording such as "what is my address?".
+
+RC8 EDITABLE MEETING NOTIFICATIONS
+----------------------------------
+- Default countdown is editable in Settings -> Notifications using comma-separated minutes.
+- Valid reminder times are normalized, de-duplicated and bounded to 1..1440 minutes.
+- Four built-in ~10-second notification bells plus Silent are selectable.
+- Bell preview is available from Notification Settings.
+- Each individual Meeting can override the global countdown and final-alert sound.
+- Only one warning band fires at a time; persistent logging prevents duplicate alerts.
+- The selected bell is reserved for the closest/final configured warning.
+
+PRESERVED RC7 SAFETY / PERFORMANCE
+----------------------------------
+- 10,948,500+ deterministic local-language variations.
+- Fast live-web path, three-result retrieval and 5-minute repeat-query cache.
+- Raw URLs remain hidden; source/site names are shown instead.
+- Current Tasks/Meetings/Reminders remain active-SQLite-only.
+- Personal questions remain memory-first; private information is never web-guessed.
+- Delete/Cancel and Done/Complete retain Find -> Confirm -> Execute protection.
+- Modern Overview, dark/light contrast, typography controls and maximized Intoy layout remain.
+
+BUILD-ENVIRONMENT LIMITATIONS
+-----------------------------
+- Native Windows GUI/audio/microphone/wake/TTS/Ollama and real DDGS network latency require
+  smoke testing on the target Windows PC.
+- BUILD_WINDOWS.bat reruns SELF_TEST_V14.py and refuses to package on failure.

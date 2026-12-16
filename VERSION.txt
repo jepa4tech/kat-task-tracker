@@ -1,0 +1,3 @@
+KAT Task Tracker V1.4 — Adaptive Intelligence
+Release candidate: RC8
+Build focus: normalized Intoy Memory key/value storage with automatic migration and duplicate-update protection; editable meeting notification countdowns; four built-in 10-second notification bells plus Silent; per-meeting notification time/sound overrides; and all RC7 fast-web, source-name-only, current-database truth, personal guard, safe KAT commands, 10M+ local-language coverage, modern Overview, appearance controls and regression hardening.
