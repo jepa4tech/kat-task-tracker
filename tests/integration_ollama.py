@@ -12,7 +12,14 @@ last = [0]
 def show(text, pct):
     if pct is None or pct - last[0] >= 20 or pct >= 100:
         print(f"  {text}: {'' if pct is None else f'{pct:.0f}%'}", flush=True); last[0] = pct or last[0]
-print("Result:", ko.ensure_ready(model, progress=show), f"in {time.time()-t0:.0f}s")
+try:
+    print("Result:", ko.ensure_ready(model, progress=show), f"in {time.time()-t0:.0f}s")
+except Exception:
+    app = ko.find_installed()
+    print("Installed at:", app, " bundled server:", ko._app_bundle_cli(app) if app and str(app).endswith(".app") else "-")
+    if app and str(app).endswith(".app"):
+        import subprocess; print(subprocess.run(["find", str(app), "-maxdepth", "3", "-name", "ollama*"], capture_output=True, text=True).stdout)
+    raise
 print("Installed at:", ko.find_installed())
 body = {"model": model, "stream": False, "messages": [{"role": "user", "content": "Reply with exactly: KAT OK"}],
         "options": {"temperature": 0, "num_predict": 20}, **ko.chat_extras(model)}

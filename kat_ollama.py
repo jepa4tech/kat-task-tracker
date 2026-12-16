@@ -172,7 +172,7 @@ def find_installed():
     return Path(w) if w else None
 
 
-def start(wait_seconds=25):
+def start(wait_seconds=40):
     """Start Ollama in the background if needed. Returns True once it answers."""
     if is_running():
         return True
@@ -182,6 +182,12 @@ def start(wait_seconds=25):
     try:
         if sys.platform == "darwin" and exe.suffix == ".app":
             subprocess.Popen(["open", "-g", "-j", str(exe)])
+            # On first launch the app can sit on its welcome screen without starting the
+            # server. If it has not answered after a few seconds, run the bundled server.
+            if not _wait_running(8):
+                cli = _app_bundle_cli(exe)
+                if cli:
+                    subprocess.Popen([str(cli), "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         elif sys.platform == "win32":
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
             args = [str(exe)] if exe.name.lower() == "ollama app.exe" else [str(exe), "serve"]
@@ -190,12 +196,28 @@ def start(wait_seconds=25):
             subprocess.Popen([str(exe), "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     except Exception:
         return False
-    deadline = time.time() + wait_seconds
+    return _wait_running(wait_seconds)
+
+
+def _wait_running(seconds):
+    deadline = time.time() + seconds
     while time.time() < deadline:
         if is_running():
             return True
         time.sleep(0.5)
-    return False
+    return is_running()
+
+
+def _app_bundle_cli(app):
+    """The `ollama` server binary that ships inside Ollama.app."""
+    for rel in ("Contents/Resources/ollama", "Contents/MacOS/ollama"):
+        p = Path(app) / rel
+        if p.is_file() and os.access(p, os.X_OK):
+            return p
+    for p in Path(app).glob("Contents/**/ollama"):
+        if p.is_file() and os.access(p, os.X_OK):
+            return p
+    return None
 
 
 def latest_installer(system=None):
