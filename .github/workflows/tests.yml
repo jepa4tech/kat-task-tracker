@@ -35,3 +35,20 @@ jobs:
         run: pip install PySide6 numpy
       - name: Welcome and reset window tests
         run: python tests/test_welcome_ui.py
+
+  release-script:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Release New Version.bat (dry run)
+        shell: cmd
+        env:
+          KAT_RELEASE_DRYRUN: "1"
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (echo.& echo Faster follow-up answers& echo Y) | call "Release New Version.bat" > out.txt 2>&1
+          type out.txt
+          findstr /c:"RELEASE-SCRIPT-DRYRUN-OK v1.5.0" out.txt
