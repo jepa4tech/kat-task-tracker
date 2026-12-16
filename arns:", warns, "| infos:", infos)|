@@ -1,1 +1,0 @@
-offered.clear(); wait_checked(True); print("DEBUG status:", w.update_status.text(), "
