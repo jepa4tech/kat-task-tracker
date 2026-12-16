@@ -3,6 +3,11 @@ import sys, sqlite3, subprocess, re, threading, tempfile, wave, calendar, json, 
 from datetime import datetime, timedelta
 from pathlib import Path
 
+# --self-check[=result_file]: packaged-build startup test. Uses a throwaway data folder so it
+# never touches the user's tasks, opens the main window, then exits with 0 (ok) or 1.
+SELF_CHECK=next((a for a in sys.argv[1:] if a.startswith("--self-check")),None)
+if SELF_CHECK and not os.environ.get("KAT_DATA_DIR"):
+    os.environ["KAT_DATA_DIR"]=tempfile.mkdtemp(prefix="kat_selfcheck_")
 import kat_qt_bootstrap
 kat_qt_bootstrap.prepare_qt()
 try:
@@ -26,13 +31,22 @@ import kat_welcome
 DEFAULT_AI_MODEL=kat_ollama.recommended_model()
 
 BASE=Path(__file__).resolve().parent
-APP_VERSION="1.4"
+def _read_version():
+    for folder in (Path(__file__).resolve().parent, Path(getattr(sys,"_MEIPASS",Path(__file__).resolve().parent))):
+        try:
+            v=(folder/"VERSION").read_text(encoding="utf-8").strip()
+            if v: return v
+        except OSError: pass
+    return "0.0.0"
+APP_VERSION=_read_version()
 APP_EDITION="Adaptive Intelligence"
 # WARNING: never change this value. A database whose marker differs is wiped once on start
 # (it was used to give V1.4 a clean start). Changing it would erase every user's data.
 DATA_BASELINE_EPOCH="V1.4-RC6-CLEAN"
 
 def _kat_data_dir():
+    override=os.environ.get("KAT_DATA_DIR")
+    if override: Path(override).mkdir(parents=True,exist_ok=True); return Path(override)
     # Source/development keeps the historical portable DB beside the script.
     if not getattr(sys,"frozen",False): return BASE
     system=platform.system()
@@ -43,7 +57,7 @@ def _kat_data_dir():
 
 DATA_DIR=_kat_data_dir()
 DB=DATA_DIR/"kat_tracker.db"
-if getattr(sys,"frozen",False) and not DB.exists():
+if (getattr(sys,"frozen",False) or os.environ.get("KAT_DATA_DIR")) and not DB.exists():
     bundled=BASE/"kat_tracker.db"
     if bundled.exists():
         try: shutil.copy2(bundled,DB)
@@ -1871,6 +1885,7 @@ class KAT(QMainWindow):
     def _start_ai_setup(self,user_requested=False,skip_confirm=False):
         """At launch: start Ollama if installed and warm the model. On request: full install/download."""
         if self._ai_setup_running: return
+        if SELF_CHECK and not user_requested: return
         if self._runtime_intoy_ai!="on" and not user_requested: self._set_ai_state("off"); return
         model=self._runtime_intoy_model
         if user_requested and not skip_confirm:
@@ -1929,7 +1944,7 @@ class KAT(QMainWindow):
     OPERATIONAL_TABLES=("tasks","meetings","reminders","activity_log","edit_history","intoy_memory","intoy_learned_expressions","default_task_templates","meeting_notification_log")
 
     def _maybe_first_run(self):
-        if self._setting("welcome_done","")=="1": return
+        if SELF_CHECK or self._setting("welcome_done","")=="1": return
         has_data=any(self.db.execute(f"SELECT 1 FROM {t} LIMIT 1").fetchone() for t in ("tasks","meetings","reminders","intoy_memory"))
         if has_data:  # an existing user upgrading: never interrupt them with the welcome
             self._set_setting("welcome_done","1"); self.db.commit(); return
@@ -3198,6 +3213,7 @@ Do not directly manipulate KAT's database; the application handles data actions 
         return False
     def start_wake_word(self):
         import platform
+        if SELF_CHECK: return
         if self._runtime_wake_word!="on" or self._voice_session: return
         if platform.system()!="Windows":
             if hasattr(self,"wake_btn"): self.wake_btn.setText("Wake: MANUAL")
@@ -3543,6 +3559,22 @@ if __name__=="__main__":
     icon_path=BASE/"assets"/"kat_icon.ico"
     if icon_path.exists(): app.setWindowIcon(QIcon(str(icon_path)))
     app.setStyleSheet(build_qss("light","Purple")); w=KAT()
-    if w._setting("start_minimized","off")=="on": w.showMinimized()
+    if SELF_CHECK:
+        def _finish_self_check():
+            problems=[]
+            try:
+                if w.db.execute("PRAGMA integrity_check").fetchone()[0].lower()!="ok": problems.append("database")
+                for t in ("tasks","meetings","reminders","intoy_memory","settings"): w.db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()
+                if not (BASE/"assets"/"kat_logo.png").exists(): problems.append("assets")
+                if APP_VERSION=="0.0.0": problems.append("version")
+                if not w.isVisible(): problems.append("window")
+            except Exception as ex: problems.append(repr(ex))
+            report=f"KAT {APP_VERSION} self-check: {'OK' if not problems else 'FAILED '+', '.join(problems)}"
+            target=SELF_CHECK.split("=",1)[1] if "=" in SELF_CHECK else None
+            if target: Path(target).write_text(report,encoding="utf-8")
+            print(report,flush=True)
+            w.db.close(); app.exit(0 if not problems else 1)
+        QTimer.singleShot(3000,_finish_self_check)
+    if w._setting("start_minimized","off")=="on" and not SELF_CHECK: w.showMinimized()
     else: w.show()
     sys.exit(app.exec())

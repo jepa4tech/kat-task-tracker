@@ -1,0 +1,175 @@
+name: Build and Release
+# Run from GitHub: Actions > Build and Release > Run workflow.
+#   version: the new version number (e.g. 1.5.1)
+#   publish: off = test build only (installers are attached to the run); on = public GitHub release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version number, e.g. 1.5.1"
+        required: true
+      publish:
+        description: "Publish as a GitHub release (unticked = test build only)"
+        type: boolean
+        default: false
+      notes:
+        description: "What's new in this version (shown on the release page and in Kat's update prompt)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        name: Check the version number
+        run: |
+          v="${{ inputs.version }}"; v="${v#v}"
+          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Version must look like 1.5.1"; exit 1; }
+          if [ "${{ inputs.publish }}" = "true" ] && git ls-remote --tags origin "refs/tags/v$v" | grep -q .; then
+            echo "::error::v$v is already released. Use a higher number."; exit 1; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Tests
+        run: |
+          python SELF_TEST_V14.py
+          python tests/test_kat_ollama.py
+          python tests/test_followups.py
+
+  build-windows:
+    needs: prepare
+    runs-on: windows-latest
+    env:
+      V: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Set version
+        shell: bash
+        run: echo "$V" > VERSION && python packaging/make_win_version.py
+      - name: Install build tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+      - name: Build the app
+        run: pyinstaller packaging/kat.spec --noconfirm
+      - name: Startup test (built app)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist\KAT Task Tracker\KAT Task Tracker.exe" -ArgumentList "--self-check=$env:RUNNER_TEMP\built.txt" -PassThru -Wait
+          Get-Content "$env:RUNNER_TEMP\built.txt"; if ($p.ExitCode -ne 0) { exit 1 }
+      - name: Build the installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc "/DMyAppVersion=$env:V" packaging\kat.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Install silently and test the installed app
+        shell: pwsh
+        run: |
+          $s = Start-Process "dist\KAT-Setup-$env:V.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -PassThru -Wait
+          if ($s.ExitCode -ne 0) { throw "installer exit code $($s.ExitCode)" }
+          $exe = "$env:LOCALAPPDATA\Programs\KAT Task Tracker\KAT Task Tracker.exe"
+          if (!(Test-Path $exe)) { throw "installer did not install the app" }
+          $q = Start-Process $exe -ArgumentList "--self-check=$env:RUNNER_TEMP\installed.txt" -PassThru -Wait
+          Get-Content "$env:RUNNER_TEMP\installed.txt"; if ($q.ExitCode -ne 0) { exit 1 }
+      - name: Update package
+        run: python -c "import shutil,os; shutil.make_archive('dist/KAT-'+os.environ['V']+'-windows','zip','dist/KAT Task Tracker')"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kat-windows
+          path: |
+            dist/KAT-Setup-*.exe
+            dist/KAT-*-windows.zip
+
+  build-mac:
+    needs: prepare
+    runs-on: macos-latest
+    env:
+      V: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Set version and icon
+        run: echo "$V" > VERSION && bash packaging/make_icns.sh
+      - name: Install build tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+      - name: Build the app
+        run: pyinstaller packaging/kat.spec --noconfirm
+      - name: Sign (ad-hoc) and check the app
+        run: |
+          APP="dist/KAT Task Tracker.app"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP"
+          /usr/libexec/PlistBuddy -c "Print :NSMicrophoneUsageDescription" "$APP/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist"
+          file "$APP/Contents/MacOS/KAT Task Tracker"
+      - name: Startup test (built app)
+        run: |
+          "dist/KAT Task Tracker.app/Contents/MacOS/KAT Task Tracker" --self-check="$RUNNER_TEMP/built.txt"
+          cat "$RUNNER_TEMP/built.txt"
+      - name: Build the disk image (.dmg)
+        run: |
+          mkdir -p dmg && cp -R "dist/KAT Task Tracker.app" dmg/ && ln -s /Applications dmg/Applications
+          hdiutil create -volname "KAT Task Tracker" -srcfolder dmg -ov -format UDZO "dist/KAT-$V.dmg"
+          hdiutil verify "dist/KAT-$V.dmg"
+      - name: Update package
+        run: ditto -c -k --keepParent "dist/KAT Task Tracker.app" "dist/KAT-$V-mac.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kat-mac
+          path: |
+            dist/KAT-*.dmg
+            dist/KAT-*-mac.zip
+
+  release:
+    if: ${{ inputs.publish }}
+    needs: [prepare, build-windows, build-mac]
+    runs-on: ubuntu-latest
+    env:
+      V: ${{ needs.prepare.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      NOTES: ${{ inputs.notes }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Record the version and tag it
+        run: |
+          echo "$V" > VERSION
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add VERSION
+          git commit -m "Release v$V" || echo "VERSION already $V"
+          git tag "v$V"
+          git push origin HEAD:main "v$V"
+      - name: Checksums and release notes
+        run: |
+          cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt && cd ..
+          {
+            echo "## What's new"; echo; echo "${NOTES:-Improvements and fixes.}"; echo
+            echo "## Download"; echo
+            echo "- **Mac (Apple Silicon):** \`KAT-$V.dmg\` — open it and drag KAT Task Tracker to Applications."
+            echo "  First launch: if macOS says it can't check the app, open **System Settings → Privacy & Security** and click **Open Anyway**."
+            echo "- **Windows:** \`KAT-Setup-$V.exe\` — if Windows shows \"Windows protected your PC\", click **More info → Run anyway**."
+            echo; echo "Your tasks, meetings and Intoy's memory are kept when you install a new version."
+          } > notes.md
+      - name: Publish the release
+        run: gh release create "v$V" out/* --title "KAT Task Tracker $V" --notes-file notes.md --latest

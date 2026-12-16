@@ -18,6 +18,7 @@ import tempfile
 import time
 import types
 import wave
+import re
 from datetime import date, datetime
 
 ROOT = Path(__file__).resolve().parent
@@ -89,7 +90,8 @@ def main():
         methods = [n.name for n in cls.body if isinstance(n, ast.FunctionDef)]
         duplicates = [k for k, v in collections.Counter(methods).items() if v > 1]
         check(not duplicates, f"no duplicate methods in {cls.name}")
-    check('APP_VERSION="1.4"' in src and 'APP_EDITION="Adaptive Intelligence"' in src, "V1.4 identity is consistent")
+    version=(ROOT/"VERSION").read_text().strip()
+    check(re.fullmatch(r"\d+\.\d+\.\d+",version) is not None and "APP_VERSION=_read_version()" in src and 'APP_EDITION="Adaptive Intelligence"' in src, f"version {version} comes from the VERSION file")
     check("ModernTitleBar" in src and "Qt.FramelessWindowHint" in src, "modern frameless title bar is implemented")
     check("self.mic.setFixedWidth(112)" in src and "self.wake_btn.setFixedWidth(128)" in src and "self.stop_btn.setFixedWidth(104)" in src,
           "maximized Intoy controls use fixed button widths")

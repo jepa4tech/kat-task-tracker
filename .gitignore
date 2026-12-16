@@ -11,7 +11,9 @@ __pycache__/
 *.pyc
 build/
 dist/
-*.spec
+/*.spec
+packaging/win_version.txt
 .venv/
 KAT.iconset/
 KAT.icns
+packaging/KAT.icns
