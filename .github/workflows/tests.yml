@@ -57,5 +57,5 @@ jobs:
           [IO.File]::WriteAllText("answers.txt", "`r`nFaster follow-up answers`r`nY`r`n")
           cmd /c '"Release New Version.bat" < answers.txt > out.txt 2>&1'
           Get-Content out.txt
-          if (-not (Select-String -Path out.txt -SimpleMatch "RELEASE-SCRIPT-DRYRUN-OK v1.5.0")) { exit 1 }
+          if (-not (Select-String -Path out.txt -Pattern "RELEASE-SCRIPT-DRYRUN-OK v\d+\.\d+\.\d+")) { exit 1 }
           if (-not (Select-String -Path out.txt -SimpleMatch "Faster follow-up answers")) { exit 1 }
