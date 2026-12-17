@@ -134,6 +134,7 @@ def download(info, progress=None, cancel=None):
 
 # ---------------------------------------------------------------- apply
 WIN_HELPER = r'''param([int]$KatPid,[string]$Setup,[string]$Dir,[string]$Exe,[string]$Log,[string]$Version,[string]$Relaunch,[int]$SimFail=0)
+$ErrorActionPreference = "Continue"
 function L($m){ Add-Content -Path $Log -Value ("{0} {1}" -f (Get-Date -Format s),$m) }
 L "Updating to $Version - waiting for Kat to close"
 try { Wait-Process -Id $KatPid -Timeout 90 -ErrorAction SilentlyContinue } catch {}
@@ -211,14 +212,21 @@ def apply(package, info, log_path, relaunch_args=None, simulate_failure=False):
         exe = target / f"{APP_NAME}.exe"
         args = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", str(script),
                 "-KatPid", str(os.getpid()), "-Setup", str(package), "-Dir", str(target), "-Exe", str(exe),
-                "-Log", str(log_path), "-Version", info.version, "-Relaunch", " ".join(relaunch), "-SimFail", sim]
-        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        subprocess.Popen(args, creationflags=flags, close_fds=True)
+                "-Log", str(log_path), "-Version", info.version,
+                # colon form: a value starting with "-" (like --self-check=...) would otherwise be read as a parameter name
+                "-Relaunch:" + " ".join(relaunch), "-SimFail", sim]
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0)
+        out = open(Path(log_path).with_name("update_helper_output.txt"), "ab")
+        try:
+            subprocess.Popen(args, creationflags=flags, close_fds=True, stdin=subprocess.DEVNULL, stdout=out, stderr=out)
+        except OSError:  # breakaway not allowed in this job: start without it
+            subprocess.Popen(args, creationflags=flags & ~getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0), close_fds=True, stdin=subprocess.DEVNULL, stdout=out, stderr=out)
     elif sys.platform == "darwin":
         script = work / "kat_update.sh"
         script.write_text(MAC_HELPER, encoding="utf-8"); script.chmod(0o755)
+        out = open(Path(log_path).with_name("update_helper_output.txt"), "ab")
         subprocess.Popen(["/bin/bash", str(script), str(os.getpid()), str(package), str(target), str(log_path), info.version, sim, *relaunch],
-                         start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                         start_new_session=True, stdin=subprocess.DEVNULL, stdout=out, stderr=out)
     else:
         raise RuntimeError("Automatic updates are available on Windows and macOS.")
     return script

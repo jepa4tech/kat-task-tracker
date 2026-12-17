@@ -67,6 +67,8 @@ def run_update(simulate_failure, result_file):
         if result_file.exists() and result_file.read_text().strip(): break
         time.sleep(1)
     print("--- update.log ---\n" + (log.read_text() if log.exists() else "(none)"), flush=True)
+    helper_out = log.with_name("update_helper_output.txt")
+    if helper_out.exists() and helper_out.read_bytes().strip(): print("--- helper output ---\n" + helper_out.read_text(errors="replace"), flush=True)
     return result_file.read_text().strip() if result_file.exists() else "(Kat did not reopen)"
 
 
